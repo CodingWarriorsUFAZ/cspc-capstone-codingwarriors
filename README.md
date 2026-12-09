@@ -1,1 +1,0 @@
-# cspc-capstone-codingwarriors
