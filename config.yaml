@@ -1,0 +1,28 @@
+# All choices of the analysis live here, so they are visible in one place
+# and the Snakefile / scripts never hard-code them.
+
+raw_data: data/raw/battery_cycle_level_dataset_CLEAN_FINAL.csv
+
+# The four NASA cells with complete run-to-failure data under one documented
+# protocol (2 A constant-current discharge, room temperature).
+batteries: [B0005, B0006, B0007, B0018]
+
+# Task A: fraction of a battery's own cycles used for training.
+train_fractions: [0.3, 0.5, 0.7]
+
+# Battery shown in single-battery example figures.
+example_battery: B0005
+
+# End-of-life definitions (see src/rul.py).
+eol_thresholds:
+  - name: "1.4 Ah (NASA, 30% fade of rated 2 Ah)"
+    key: abs_1p4
+    kind: absolute
+    value: 1.4
+  - name: "80% of initial capacity"
+    key: rel_80
+    kind: relative
+    value: 0.8
+
+# Task A training fraction used for the RUL-at-mid-life analysis.
+rul_task_a_fraction: 0.5

@@ -1,0 +1,30 @@
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Snakemake bookkeeping (local only)
+.snakemake/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# LaTeX build by-products (the PDF itself is built on Overleaf)
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+
+# Local submission bundle
+submission/
+
+# large generated outputs (Snakemake recreates them)
+results/tables/residuals.csv
+results/tables/task_a_predictions.csv
+results/tables/task_b_predictions.csv
