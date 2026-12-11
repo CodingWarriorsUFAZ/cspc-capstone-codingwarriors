@@ -64,3 +64,41 @@ def fit_all_data(df, battery_ids, model_names=MODEL_NAMES):
                 "battery_id": battery, "model": name, "cycle": cycle,
                 "soh": soh, "soh_pred": pred, "residual": res}))
     return pd.DataFrame(summary), pd.concat(residual_rows, ignore_index=True)
+
+def task_a_known_battery(df, battery_ids, fractions,
+                         model_names=MODEL_NAMES):
+    """Task A: train on the first `fraction` of a battery's cycles, predict rest.
+
+    Returns (metrics table, predictions table, fits list).  `fits` keeps the
+    fitted parameters so that the RUL step can reuse them.
+    """
+    metric_rows, pred_rows, fits = [], [], []
+    for battery in battery_ids:
+        cycle, x, soh, cap, c0 = battery_arrays(df, battery)
+        for fraction in fractions:
+            n_train = int(round(fraction * len(x)))
+            train, test = slice(0, n_train), slice(n_train, None)
+            for name in model_names:
+                fit = fit_model(name, x[train], soh[train])
+                pred = predict(name, fit["params"], x)
+                m = all_metrics(soh[test], pred[test])
+                metric_rows.append({
+                    "battery_id": battery, "train_fraction": fraction,
+                    "model": name, "n_train": n_train,
+                    "n_test": len(x) - n_train,
+                    "last_train_cycle": int(cycle[n_train - 1]),
+                    **_param_columns(fit),
+                    "rmse_soh": m["rmse"], "mae_soh": m["mae"],
+                    "r2_soh": m["r2"], "rmse_Ah": c0 * m["rmse"],
+                    "mae_Ah": c0 * m["mae"]})
+                pred_rows.append(pd.DataFrame({
+                    "battery_id": battery, "train_fraction": fraction,
+                    "model": name, "cycle": cycle, "capacity": cap,
+                    "capacity_pred": c0 * pred,
+                    "is_train": np.arange(len(x)) < n_train}))
+                fits.append({"battery_id": battery, "train_fraction": fraction,
+                             "last_train_cycle": int(cycle[n_train - 1]),
+                             "c0": c0, "first_cycle": int(cycle[0]), **fit})
+    return (pd.DataFrame(metric_rows), pd.concat(pred_rows, ignore_index=True),
+            fits)
+
