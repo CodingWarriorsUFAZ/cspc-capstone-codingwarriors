@@ -65,6 +65,7 @@ def fit_all_data(df, battery_ids, model_names=MODEL_NAMES):
                 "soh": soh, "soh_pred": pred, "residual": res}))
     return pd.DataFrame(summary), pd.concat(residual_rows, ignore_index=True)
 
+
 def task_a_known_battery(df, battery_ids, fractions,
                          model_names=MODEL_NAMES):
     """Task A: train on the first `fraction` of a battery's cycles, predict rest.
@@ -102,3 +103,65 @@ def task_a_known_battery(df, battery_ids, fractions,
     return (pd.DataFrame(metric_rows), pd.concat(pred_rows, ignore_index=True),
             fits)
 
+
+def task_b_unseen_battery(df, battery_ids, model_names=MODEL_NAMES):
+    """Task B: leave-one-battery-out (LOBO) prediction.
+
+    For each held-out battery:
+    * pooled fit  : one model fitted to all cycles of the other batteries
+                    together -> the prediction we evaluate;
+    * individual fits: the same model fitted to each training battery alone;
+                    the spread of their predictions shows how much the answer
+                    depends on which battery we learned from (a simple,
+                    honest uncertainty band - not a statistical interval);
+    * baseline    : "no fade" (SOH stays 1).  Any useful model must beat it.
+
+    Returns (metrics table, predictions table, fits list).
+    """
+    metric_rows, pred_rows, fits = [], [], []
+    for test_battery in battery_ids:
+        train_batteries = [b for b in battery_ids if b != test_battery]
+        cycle, x, soh, cap, c0 = battery_arrays(df, test_battery)
+
+        x_train = np.concatenate([battery_arrays(df, b)[1]
+                                  for b in train_batteries])
+        y_train = np.concatenate([battery_arrays(df, b)[2]
+                                  for b in train_batteries])
+
+        candidates = {name: fit_model(name, x_train, y_train)
+                      for name in model_names}
+        for name, fit in candidates.items():
+            pred = predict(name, fit["params"], x)
+            # battery_arrays(...)[1:3] is (x, soh) of one training battery
+            individual_params = [
+                fit_model(name, *battery_arrays(df, b)[1:3])["params"]
+                for b in train_batteries]
+            individual = np.array([predict(name, p, x)
+                                   for p in individual_params])
+            m = all_metrics(soh, pred)
+            metric_rows.append({"test_battery": test_battery, "model": name,
+                                "train_batteries": "+".join(train_batteries),
+                                **_param_columns(fit),
+                                "rmse_soh": m["rmse"], "mae_soh": m["mae"],
+                                "r2_soh": m["r2"], "rmse_Ah": c0 * m["rmse"],
+                                "mae_Ah": c0 * m["mae"]})
+            pred_rows.append(pd.DataFrame({
+                "test_battery": test_battery, "model": name, "cycle": cycle,
+                "capacity": cap, "capacity_pred": c0 * pred,
+                "capacity_lower": c0 * individual.min(axis=0),
+                "capacity_upper": c0 * individual.max(axis=0)}))
+            fits.append({"test_battery": test_battery, "c0": c0,
+                         "first_cycle": int(cycle[0]),
+                         "individual_params": individual_params,
+                         **fit})
+
+        no_fade = np.ones_like(soh)
+        m = all_metrics(soh, no_fade)
+        metric_rows.append({"test_battery": test_battery,
+                            "model": "baseline_no_fade",
+                            "train_batteries": "+".join(train_batteries),
+                            "rmse_soh": m["rmse"], "mae_soh": m["mae"],
+                            "r2_soh": m["r2"], "rmse_Ah": c0 * m["rmse"],
+                            "mae_Ah": c0 * m["mae"]})
+    return (pd.DataFrame(metric_rows), pd.concat(pred_rows, ignore_index=True),
+            fits)
