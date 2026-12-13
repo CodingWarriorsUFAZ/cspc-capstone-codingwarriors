@@ -1,0 +1,526 @@
+% ============================================================================
+%  CSPC capstone paper -- team codingwarriors (UFAZ, 2026)
+%  Built from the official CSPC group research paper template (acmart).
+%  All tables are \input from files written by the analysis pipeline
+%  (results/tables/*.tex, copied to tables/ by `snakemake`); numbers quoted
+%  in the prose come from the same files.
+% ============================================================================
+
+\documentclass[sigconf,nonacm]{acmart}
+
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+
+\begin{document}
+
+
+% ---------------------------------------------------------------------------
+%  TITLE AND AUTHORS
+% ---------------------------------------------------------------------------
+\title{From a Known Battery to an Unseen One: Fitting and Extrapolating
+Capacity Fade of NASA Li-ion Cells}
+
+\author{Valeh Khankishiyev}
+\affiliation{\institution{UFAZ}\country{Azerbaijan}}
+
+\author{Mahammad Baghirov}
+\affiliation{\institution{UFAZ}\country{Azerbaijan}}
+
+\author{Mikayil Hasanov}
+\affiliation{\institution{UFAZ}\country{Azerbaijan}}
+
+\author{Hasan Hasanov}
+\affiliation{\institution{UFAZ}\country{Azerbaijan}}
+
+\author{Ibrahim Karimkhanli}
+\affiliation{\institution{UFAZ}\country{Azerbaijan}}
+
+\author{Bayram Safikhanov}
+\affiliation{\institution{UFAZ}\country{Azerbaijan}}
+
+\begin{abstract}
+Lithium-ion batteries lose capacity every time they are cycled, and knowing
+when a cell will reach its end of life is central to battery management. We
+ask whether a simple fitted decay law can describe this capacity fade and,
+more demandingly, whether it can predict the remaining useful life of a cell
+it has never seen. Using four run-to-failure cells from the NASA Ames
+Li-ion Battery Aging dataset, we fit linear, exponential, power-law and
+quadratic fade models by least-squares optimisation and evaluate them with
+strictly battery-level validation. All four models describe the full curves
+well ($R^2 \geq 0.92$), yet their residuals are strongly autocorrelated
+because capacity partly recovers after rest periods. When extrapolating a
+known cell from its first half of life, the one-parameter exponential law is
+the most reliable on average (RMSE 0.066~Ah), while flexible models fail.
+For unseen cells, all models reach a similar mean RMSE of about 0.11~Ah, and
+end-of-life predictions miss by 11--74 cycles: cell-to-cell variability, not
+the choice of model, limits generalisation.
+\end{abstract}
+
+\maketitle
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+Every charge--discharge cycle of a lithium-ion cell consumes a little of its
+cyclable lithium and active electrode material, so the capacity the cell can
+deliver slowly decreases~\cite{birkl2017}. A battery management system
+must anticipate when the capacity will fall below a usable level (the end of
+life, EOL), both for safety and for planning replacement. The number of
+cycles left before that point is the remaining useful life (RUL).
+
+Physics-based ageing models need many internal parameters, so in practice
+simple empirical curves are often fitted to measured capacity and then
+extrapolated~\cite{he2011,saha2009}. Two different prediction problems
+are easily confused: forecasting the future of a battery whose early history
+has been observed (\emph{Task A}), and predicting a battery that was never
+seen during model fitting (\emph{Task B}). The second is what a manufacturer
+or fleet operator needs for a new cell, and it is the harder one.
+
+In this work, we use the capacity measurements of four NASA cells to answer
+three questions: (i) how does capacity fade with cycle number, and which
+simple decay law describes it best; (ii) how well does a fitted law
+extrapolate the future of a known cell; and (iii) can a law fitted to some
+cells predict the capacity curve and EOL of an unseen cell? We use only
+tools covered in the course: least-squares optimisation, error metrics,
+residual diagnostics, and a reproducible Python/Snakemake pipeline.
+
+% ---------------------------------------------------------------------------
+\section{Related Work}
+Saha and Goebel~\cite{saha2009}, who built the NASA test bed that produced
+our data, proposed an empirical capacity model in which capacity decreases
+by a Coulombic-efficiency factor each cycle and partly recovers during rest
+periods; they tracked it with a particle filter to predict RUL. He et
+al.~\cite{he2011} fitted an empirical exponential-type fade model to cell
+data and updated its parameters with Bayesian Monte Carlo as new capacity
+measurements arrived, showing that RUL predictions improve as more of a
+cell's history becomes available. Wang et al.~\cite{wang2011} described
+capacity loss of LiFePO$_4$ cells with a power law in time or charge
+throughput combined with an Arrhenius temperature term, which motivates our
+power-law candidate. Birkl et al.~\cite{birkl2017} summarised the many
+physical ageing mechanisms in terms of a few degradation modes (loss of
+lithium inventory and of active material), explaining why fade shapes differ
+between cells. Severson et al.~\cite{severson2019} showed with 124 cells
+that machine learning on early-cycle discharge data can predict cycle life
+across cells. Compared with these works, our study is deliberately small and
+simple: we compare four closed-form laws under strict battery-level
+validation, to measure how far such laws generalise between cells.
+
+% ---------------------------------------------------------------------------
+\section{Data}
+We use a cycle-level version of the NASA Ames Prognostics Center of
+Excellence (PCoE) Li-ion Battery Aging dataset~\cite{nasa_dataset}
+(download: \url{https://phm-datasets.s3.amazonaws.com/NASA/5.+Battery+Data+Set.zip}).
+The file we analysed, \texttt{battery\_cycle\_level\_dataset\_CLEAN\_FINAL.csv},
+is the processed cycle-level CSV published on Kaggle as ``NASA Battery
+Degradation Dataset (Cycle-Level CSV)''~\cite{kaggle_csv}; it is included in
+our repository, and we did not re-derive it from the original NASA files.
+It contains 1{,}415 rows (one per discharge cycle) for 34 cells, with the
+columns battery id, cycle number, voltage (V), temperature ($^\circ$C),
+discharge capacity (Ah), state of health (SOH) and a column named
+\texttt{rul}. We verified in code that SOH equals capacity divided by the
+cell's first recorded capacity, and that \texttt{rul} is simply the number of
+cycles until the \emph{test stopped}, not until a capacity threshold; we
+therefore do not use it as ground truth and define EOL ourselves. The
+voltage and temperature columns are not documented in the derived file and
+are not used.
+
+We analyse cells B0005, B0006, B0007 and B0018. According to the
+experimenters~\cite{saha2009}, these 18650 cells were charged at 1.5~A
+constant current to 4.2~V and held at constant voltage until 20~mA, then
+discharged at 2~A, at room temperature, and the tests stopped at 30\% fade of
+the 2~Ah rated capacity (1.4~Ah). They are the only cells in the file with a
+complete, gap-free record of 132--168 cycles. The other 30 cells were
+excluded: 20 have fewer than 30 rows (8 only one), 20 have missing cycles, and their recorded
+temperatures show they were tested under other conditions (the per-cell quality table is in
+\texttt{results/tables/data\_quality.csv}). No values are missing and no
+cycle is duplicated. Table~\ref{tab:batteries} summarises the four cells.
+
+\begin{table}[t]
+  \centering
+  \caption{The four analysed cells. $C_0$: first measured capacity;
+  EOL: first cycle below 1.4~Ah or below 80\% of $C_0$ ($>$: never reached
+  during the test).}
+  \label{tab:batteries}
+  \small
+  \resizebox{\linewidth}{!}{\input{tables/tab_batteries.tex}}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Methods}
+\textbf{Models.} We model the state of health $s = C/C_0$ as a function of
+$u = x/100$, where $x$ is the number of cycles since the first measurement.
+All models satisfy $s(0)=1$:
+\begin{align*}
+  \text{linear:}\quad & s = 1 - a\,u, &
+  \text{exponential:}\quad & s = e^{-k u},\\
+  \text{power:}\quad & s = 1 - a\,u^{z}, &
+  \text{quadratic:}\quad & s = 1 - a\,u - b\,u^{2}.
+\end{align*}
+The linear law assumes a constant loss per cycle; the exponential law is the
+solution of the first-order equation $ds/dx = -k s/100$ (loss proportional to
+remaining capacity, as in first-order kinetics); the power law allows fade to
+slow down ($z<1$) or speed up ($z>1$)~\cite{wang2011}; the quadratic is a
+flexible polynomial included to test over-fitting. Predicted capacity is
+$C_0\,s$, so a new cell only needs its first measured capacity.
+
+\textbf{Fitting.} Parameters minimise the sum of squared errors
+$\sum_i (s_i - \hat{s}_i)^2$ using \texttt{scipy.optimize.minimize} with the
+SLSQP method and physical bounds~\cite{scipy}; the power law is started from
+three initial guesses and the best solution is kept.
+
+\textbf{Evaluation.} We report RMSE and MAE in Ah (multiplying SOH errors by
+$C_0$) and $R^2$. Because $R^2$ compares a model with the mean of the test
+data, it can be negative on short extrapolation windows; we therefore rank
+models by RMSE. Residuals of full-data fits are checked for normality with
+the Shapiro--Wilk test and for independence with the lag-1 autocorrelation
+$\rho_1$ (the correlation of each residual with the next).
+
+\textbf{Task A (known cell).} For each cell we fit on the first 30, 50 or
+70\% of its cycles and predict the remaining cycles. Training cycles always
+precede test cycles.
+
+\textbf{Task B (unseen cell).} We use leave-one-battery-out validation: each
+model is fitted to all cycles of three cells pooled together and evaluated
+on the whole life of the fourth. Cycles are never split at random, because
+neighbouring cycles of one cell are almost identical and a random split
+would leak the test cell into training. As a reference, a ``no-fade''
+baseline predicts $s=1$ forever. To show how much the result depends on
+which cell was learned from, we also fit each training cell alone and
+report the range of the three resulting predictions; this is a spread, not a
+statistical confidence interval.
+
+\textbf{EOL and RUL.} Our main EOL threshold is 1.4~Ah, the criterion of the
+dataset itself~\cite{saha2009,nasa_dataset}; as a second definition we use
+80\% of $C_0$. The observed EOL is the first measured cycle below the
+threshold (capacity can recover temporarily, so we take the first crossing);
+if never crossed, the EOL is censored. The predicted EOL is the first cycle
+at which $C_0\hat{s}$ falls below the threshold, and RUL is EOL minus the
+current cycle.
+
+\textbf{Tools.} Python 3.11 with NumPy~\cite{numpy}, SciPy~\cite{scipy},
+pandas and Matplotlib in a conda environment pinned in
+\texttt{environment.yml}; tests with pytest; the whole pipeline is automated
+with Snakemake~\cite{snakemake}.
+
+% ---------------------------------------------------------------------------
+\section{Results}
+\textbf{Capacity fade.} All four cells lose 24--40\% of their initial
+capacity over 132--168 cycles (Table~\ref{tab:batteries}, Fig.~\ref{fig:capacity}).
+The decline is close to linear but interrupted by sudden upward jumps of up
+to 0.15~Ah, after which fade resumes. B0006 fades fastest and crosses 80\% of
+$C_0$ already at cycle~60; B0007 fades slowest and never reaches 1.4~Ah.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig1_capacity.png}
+  \caption{Discharge capacity (a) and state of health (b) of the four cells
+  versus cycle number. Dashed lines: the two EOL thresholds.}
+  \label{fig:capacity}
+\end{figure}
+
+\textbf{Goodness of fit.} Fitted to all cycles, every model describes every
+cell well: $R^2$ lies between 0.92 and 0.98 and the mean RMSE between 0.031
+and 0.041~Ah (Table~\ref{tab:models}). The two-parameter models fit best, as
+expected from their extra flexibility. However, the residuals are far from
+independent noise (Fig.~\ref{fig:fits}b): $\rho_1$ is between 0.71 and 0.94,
+and Shapiro--Wilk rejects normality for all 16 fits ($p<0.03$). The residuals
+form long runs that start at the capacity jumps. The fitted exponential
+rates correspond to 0.18--0.35\% capacity loss per cycle, and the fitted
+power-law exponents differ between cells ($z=0.77$--$1.16$): some cells
+decelerate, others accelerate.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig2_fits.png}
+  \caption{(a) Models fitted to all cycles of B0005. (b) Residuals: long
+  positive runs follow the capacity-recovery jumps.}
+  \label{fig:fits}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Model comparison, mean over the four cells. RMSE in Ah;
+  $\rho_1$: lag-1 autocorrelation of residuals; Task A: RMSE on the hidden
+  cycles after training on the first 30/50/70\% of a cell; Task B: RMSE on
+  the unseen cell.}
+  \label{tab:models}
+  \small
+  \resizebox{\linewidth}{!}{\input{tables/tab_models.tex}}
+\end{table}
+
+\textbf{Task A: extrapolating a known cell.} A good fit does not imply a good
+forecast (Table~\ref{tab:models}, Fig.~\ref{fig:taska}). With 50\% of the
+history, the exponential law gives the lowest mean test RMSE (0.066~Ah),
+followed by the linear law (0.085~Ah), while the power law (0.214~Ah) and the
+quadratic (0.265~Ah) bend downwards and diverge from the data. The
+exponential law is not the best for every cell (the linear law is better for
+B0005 and B0007), but it never fails badly. With 70\% of the history all
+errors shrink and the ranking is unchanged; with only 30\% all models are
+similarly poor (0.114--0.146~Ah). The test $R^2$ is negative in most cases,
+because the hidden part of each curve varies little around its own mean.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig3_task_a.png}
+  \caption{Task A. (a) B0005 fitted on its first 50\% of cycles (black) and
+  extrapolated to the hidden cycles (grey). (b) Mean test RMSE of the four
+  cells versus the amount of training history.}
+  \label{fig:taska}
+\end{figure}
+
+\textbf{Task B: unseen cells.} Trained on the other three cells, every model
+predicts the unseen cell far better than the no-fade baseline (mean RMSE
+0.107--0.110~Ah versus 0.374~Ah), but the four models are almost
+indistinguishable (Table~\ref{tab:models}). The error depends instead on
+which cell is held out (Table~\ref{tab:unseen}, Fig.~\ref{fig:taskb}): it is
+small for B0018 (0.046~Ah) and B0005 (0.065~Ah), whose fade is close to the
+average of the others, and large for the fastest (B0006, 0.186~Ah) and
+slowest (B0007, 0.131~Ah) cells. For B0006, the observed EOL (cycle~112)
+lies outside the range spanned by the single-cell fits (149--218), i.e. no
+training cell fades as fast as B0006.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig4_task_b.png}
+  \caption{Task B, leave-one-battery-out. Each panel shows a held-out cell
+  (dots), the exponential law fitted to the other three cells together
+  (dashed) and the range of fits to each training cell alone (shaded).
+  Dotted line: 1.4~Ah EOL threshold.}
+  \label{fig:taskb}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \caption{Task B per held-out cell, exponential law. RMSE of the predicted
+  capacity curve, and observed vs.\ predicted EOL cycle (range of
+  single-cell fits in brackets).}
+  \label{tab:unseen}
+  \small
+  \resizebox{\linewidth}{!}{\input{tables/tab_unseen.tex}}
+\end{table}
+
+\textbf{EOL and RUL.} At the 1.4~Ah threshold the unseen-cell EOL is missed
+by 11 cycles for B0005 (114 vs.\ 125, predicted too early), 20 for B0018 and
+74 for B0006 (predicted too late); for B0007 the model predicts EOL at cycle
+118, whereas the cell had not reached it after 168 cycles
+(Table~\ref{tab:unseen}). Averaged over the three cells with an observed EOL,
+the absolute EOL error is 31--36 cycles depending on the model, and 28--30
+cycles at the 80\% threshold. Table~\ref{tab:rula} shows RUL predicted at
+mid-life from a cell's own history (Task A). The models now disagree
+strongly: for B0005 the observed RUL is 41 cycles, the linear and exponential
+laws predict 72 and 87, and the power and quadratic laws 19; for B0018 the
+linear and exponential predictions (35 and 43 vs.\ 36 observed) are close.
+
+\begin{table}[t]
+  \centering
+  \caption{Task A: RUL (cycles) predicted at mid-life (``now'' = last
+  training cycle) from the cell's first 50\% of cycles, vs.\ observed.
+  ``reached'': EOL already passed; --: threshold never reached by the model.}
+  \label{tab:rula}
+  \small
+  \resizebox{\linewidth}{!}{\input{tables/tab_rul_a.tex}}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Discussion}
+\textbf{Describing versus predicting.} Our first question has a clear
+answer: simple laws describe the capacity curves well. But the ranking by
+goodness of fit is the opposite of the ranking by forecasting skill. The
+two-parameter power and quadratic laws fit best because they can follow the
+curvature of the observed segment, including the bumps caused by capacity
+recovery, and this learned curvature is wrong when extended into the future.
+The one-parameter exponential (and linear) law cannot over-fit in this way.
+This is the bias--variance trade-off seen in the course: extra flexibility
+reduces training error but increases prediction error.
+
+\textbf{Why the exponential law wins Task A only on average.} Over a 25--40\%
+fade the exponential curve is almost a straight line, so the exponential
+and linear laws behave similarly; the exponential predicts slightly slower
+fade later in life. Cells whose fade accelerates (B0005 and B0007, $z>1$) are better
+served by the linear law, cells whose fade decelerates by the exponential.
+With four cells we cannot say which behaviour is typical.
+
+\textbf{Generalisation is limited by cell-to-cell variability.} In Task B the
+model choice barely matters, but the held-out cell does. The fade rates of
+the four cells differ by a factor of about two, and a model learned from
+three cells can only predict a fourth that resembles their average.
+Predicting a cell from its initial capacity alone is therefore unreliable
+for EOL: errors of tens of cycles are typical, and the single-cell spread
+does not always contain the truth. Combining a population model with the
+first measurements of the new cell, as in Bayesian updating~\cite{he2011},
+is the natural next step.
+
+\textbf{Limitations.} (1) Only four cells are analysed, so all averages rest
+on four numbers and no statistical test between models is meaningful.
+(2) The residuals are autocorrelated and non-normal, so standard parameter
+confidence intervals would be too optimistic; we did not report them.
+(3) Capacity recovery after rest periods~\cite{saha2009} is not modelled,
+because the derived file contains no rest times. (4) Sources describing the
+dataset differ in some protocol details (e.g.\ discharge cut-off voltages per
+cell), and the derived CSV was processed by a third party; we could not
+re-derive it from the original NASA files.
+(5) EOL depends on the chosen threshold, and B0007 is censored at 1.4~Ah.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+Linear, exponential, power and quadratic laws all describe the capacity fade
+of the four NASA cells well, but goodness of fit does not translate into
+predictive skill. For a known cell, the one-parameter exponential law
+extrapolates most reliably; for an unseen cell, all laws reach a similar mean
+RMSE of about 0.11~Ah and EOL errors of tens of cycles, because cell-to-cell
+variability, not the model form, dominates.
+
+% ---------------------------------------------------------------------------
+\section{Author Contributions}
+The analysis code, tests and pipeline configuration were generated with AI
+assistance (Section~\ref{sec:ai}). Each part was reviewed, run and tested by
+the member responsible for it, who then committed it to the repository.
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Contribution of each team member.}
+  \label{tab:contrib}
+  \begin{tabular}{@{}p{0.27\linewidth}p{0.66\linewidth}@{}}
+    \toprule
+    Member & Responsibility \\
+    \midrule
+    Bayram Safikhanov & Repository, environment and configuration; Snakemake
+      pipeline and LaTeX tables; reproducibility check and submission;
+      Reproducibility section \\
+    Mahammad Baghirov & Dataset, data loading and checks; exploratory
+      analysis and Fig.~1; Data section \\
+    Valeh Khankishiyev & Fade models, fitting and metrics; full-data fits
+      and Fig.~2; Methods \\
+    Mikayil Hasanov & Task A (known battery) and Fig.~3; Task A results
+      and discussion \\
+    Hasan Hasanov & EOL/RUL functions, Task B (unseen battery) and Fig.~4;
+      validation and RUL tests; Task B and RUL results; Limitations \\
+    Ibrahim Karimkhanli & README and final paper source; Abstract,
+      Introduction, Related Work, Conclusion; AI disclosure; reference
+      checks \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Reproducibility}
+\textbf{Repository:}
+\url{https://github.com/BayramSafikhanov-cell/cspc-capstone-codingwarriors}
+
+The repository contains the raw data file, all code (\texttt{src/},
+\texttt{scripts/}), pytest tests, the pinned \texttt{environment.yml}, a
+\texttt{Snakefile} and a README with run instructions. All figures and
+tables in this paper are regenerated from the raw data with:
+\texttt{conda env create -f environment.yml}, \texttt{conda activate
+cspc-battery}, \texttt{snakemake --cores 1}; tests run with
+\texttt{pytest}.
+
+% ---------------------------------------------------------------------------
+\section{AI Usage Disclosure}
+\label{sec:ai}
+This project was carried out with the support of Claude (Anthropic,
+Claude Opus 5.5, accessed via claude.ai), which assisted the team at
+several stages of the work. The assistant helped review the course
+materials and the dataset, discussed the research question, and
+proposed the methodological approach, including the selection of cells,
+the candidate fade models, the battery-level validation scheme and the
+end-of-life definitions. It provided the analysis code, the tests, the
+Snakemake pipeline configuration and the environment file used in the
+project, helped with debugging, ran the analysis pipeline and checked
+the results. It also assisted with locating and checking references
+and prepared the initial draft of this paper and of the repository
+documentation.
+
+The team selected the research question and the dataset, reviewed the
+proposed research design and made the final decisions on it. The work
+was divided so that each member was responsible for one part of the
+pipeline: each member studied and reviewed the corresponding code, ran
+it on their own computer, checked its tests, figures and numerical
+results, and committed it to the shared repository. Members worked on
+the report sections describing their respective parts, and the team
+reviewed the final paper, the code and the results, for which it takes
+full responsibility.
+
+% ---------------------------------------------------------------------------
+%  REFERENCES
+% ---------------------------------------------------------------------------
+\begin{thebibliography}{10}
+
+\bibitem{nasa_dataset}
+B. Saha and K. Goebel. 2007.
+\textit{Battery Data Set}.
+NASA Prognostics Data Repository, NASA Ames Research Center, Moffett Field,
+CA.
+\url{https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/}
+
+\bibitem{kaggle_csv}
+yashxss.
+\textit{NASA Battery Degradation Dataset (Cycle-Level CSV)}.
+Kaggle. Processed cycle-level data derived from the NASA PCoE battery
+data.
+\url{https://www.kaggle.com/datasets/yashxss/nasa-battery-cycle-level-dataset}
+
+\bibitem{saha2009}
+Bhaskar Saha and Kai Goebel. 2009.
+Modeling Li-ion Battery Capacity Depletion in a Particle Filtering
+Framework.
+In \textit{Annual Conference of the Prognostics and Health Management
+Society}.
+
+\bibitem{he2011}
+Wei He, Nicholas Williard, Michael Osterman, and Michael Pecht. 2011.
+Prognostics of lithium-ion batteries based on Dempster--Shafer theory and
+the Bayesian Monte Carlo method.
+\textit{Journal of Power Sources} 196, 23, 10314--10321.
+\url{https://doi.org/10.1016/j.jpowsour.2011.08.040}
+
+\bibitem{wang2011}
+John Wang, Ping Liu, Jocelyn Hicks-Garner, Elena Sherman, Souren
+Soukiazian, Mark Verbrugge, Harshad Tataria, James Musser, and Peter
+Finamore. 2011.
+Cycle-life model for graphite-LiFePO$_4$ cells.
+\textit{Journal of Power Sources} 196, 8, 3942--3948.
+\url{https://doi.org/10.1016/j.jpowsour.2010.11.134}
+
+\bibitem{birkl2017}
+Christoph R. Birkl, Matthew R. Roberts, Euan McTurk, Peter G. Bruce, and
+David A. Howey. 2017.
+Degradation diagnostics for lithium ion cells.
+\textit{Journal of Power Sources} 341, 373--386.
+\url{https://doi.org/10.1016/j.jpowsour.2016.12.011}
+
+\bibitem{severson2019}
+Kristen A. Severson, Peter M. Attia, Norman Jin, Nicholas Perkins, Benben
+Jiang, Zi Yang, Michael H. Chen, Muratahan Aykol, Patrick K. Herring,
+Dimitrios Fraggedakis, Martin Z. Bazant, Stephen J. Harris, William C.
+Chueh, and Richard D. Braatz. 2019.
+Data-driven prediction of battery cycle life before capacity degradation.
+\textit{Nature Energy} 4, 5, 383--391.
+\url{https://doi.org/10.1038/s41560-019-0356-8}
+
+\bibitem{scipy}
+Pauli Virtanen et al. 2020.
+SciPy 1.0: Fundamental Algorithms for Scientific Computing in Python.
+\textit{Nature Methods} 17, 261--272.
+\url{https://doi.org/10.1038/s41592-019-0686-2}
+
+\bibitem{numpy}
+Charles R. Harris et al. 2020.
+Array programming with NumPy.
+\textit{Nature} 585, 357--362.
+\url{https://doi.org/10.1038/s41586-020-2649-2}
+
+\bibitem{snakemake}
+Felix M\"older et al. 2021.
+Sustainable data analysis with Snakemake.
+\textit{F1000Research} 10, 33.
+\url{https://doi.org/10.12688/f1000research.29032.2}
+
+\end{thebibliography}
+
+\end{document}
